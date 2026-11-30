@@ -148,7 +148,8 @@ struct AutoSwitchState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct OutputClaim {
     claimed: String,
-    restore: Option<String>,
+    /// The persisted choice, restored on release. `None` puts the channel
+    /// back on the system default, which release moves off the headset.
     saved: Option<String>,
 }
 
@@ -197,18 +198,6 @@ impl AutoSwitchState {
             AutoSwitchAction::Release(restore)
         }
     }
-}
-
-fn restore_output_for_claim(
-    saved: Option<&str>,
-    resolved: Option<&str>,
-    claimed: &str,
-    alternate: Option<&str>,
-) -> Option<String> {
-    saved.map(str::to_string).or_else(|| match resolved {
-        Some(current) if current != claimed => Some(current.to_string()),
-        _ => alternate.map(str::to_string),
-    })
 }
 
 fn auto_switch_output_plan(
@@ -595,11 +584,9 @@ fn apply_auto_switch(app: &tauri::AppHandle, machine: &mut AutoSwitchState, onli
     };
     let state = app.state::<AppState>();
     let controlled = controlled_channels(app);
-    let current = state
-        .backend
-        .get_default_devices()
-        .ok()
-        .and_then(|(output, _)| output);
+    // The configured default, not the live one: with the TV unplugged the
+    // live default is a fallback, and restoring that would pin it over the TV.
+    let current = state.backend.configured_default_output().ok().flatten();
     let owned: Vec<String> = controlled
         .iter()
         .cloned()
@@ -633,26 +620,10 @@ fn apply_auto_switch(app: &tauri::AppHandle, machine: &mut AutoSwitchState, onli
                 if current != target {
                     continue;
                 }
-                let alternate = if saved.is_none() {
-                    state
-                        .backend
-                        .preferred_output_excluding(target)
-                        .ok()
-                        .flatten()
-                } else {
-                    None
-                };
-                let restore = restore_output_for_claim(
-                    saved.as_deref(),
-                    Some(current),
-                    target,
-                    alternate.as_deref(),
-                );
                 machine.output_claims.insert(
                     name,
                     OutputClaim {
                         claimed: target.to_string(),
-                        restore,
                         saved,
                     },
                 );
@@ -679,7 +650,7 @@ fn apply_auto_switch(app: &tauri::AppHandle, machine: &mut AutoSwitchState, onli
                     }
                     if let Err(e) = state
                         .backend
-                        .set_channel_output(&name, claim.restore.as_deref())
+                        .set_channel_output(&name, claim.saved.as_deref())
                     {
                         eprintln!("sink: releasing ChatMix output for {name} failed: {e}");
                     }
@@ -718,43 +689,12 @@ fn apply_auto_switch(app: &tauri::AppHandle, machine: &mut AutoSwitchState, onli
                     prefs.output.as_deref(),
                 )
             };
-            let resolved = state.backend.resolved_channel_outputs().unwrap_or_default();
             machine.output_claims.clear();
             for (name, saved, claimed) in outputs {
-                let alternate = claimed.as_deref().and_then(|target| {
-                    (saved.is_none()
-                        && resolved
-                            .get(&name)
-                            .and_then(|value| value.as_deref())
-                            .is_none_or(|current| current == target))
-                    .then(|| {
-                        state
-                            .backend
-                            .preferred_output_excluding(target)
-                            .ok()
-                            .flatten()
-                    })
-                    .flatten()
-                });
-                let restore = claimed.as_deref().and_then(|target| {
-                    restore_output_for_claim(
-                        saved.as_deref(),
-                        resolved.get(&name).and_then(|value| value.as_deref()),
-                        target,
-                        alternate.as_deref(),
-                    )
-                });
                 if let Err(e) = state.backend.set_channel_output(&name, claimed.as_deref()) {
                     eprintln!("sink: activating ChatMix output for {name} failed: {e}");
                 } else if let Some(claimed) = claimed {
-                    machine.output_claims.insert(
-                        name,
-                        OutputClaim {
-                            claimed,
-                            restore,
-                            saved,
-                        },
-                    );
+                    machine.output_claims.insert(name, OutputClaim { claimed, saved });
                 }
             }
             if let Some(target) = prefs.output.as_deref() {
@@ -1101,32 +1041,6 @@ mod tests {
         assert_eq!(
             state.observe(false, true, Some("usb_dac"), &controlled),
             AutoSwitchAction::Release(None)
-        );
-    }
-
-    #[test]
-    fn follow_default_restores_an_alternate_when_target_won_fallback() {
-        assert_eq!(
-            restore_output_for_claim(
-                None,
-                Some("alsa_output.arctis"),
-                "alsa_output.arctis",
-                Some("alsa_output.speakers"),
-            ),
-            Some("alsa_output.speakers".into())
-        );
-    }
-
-    #[test]
-    fn explicit_output_is_restored_exactly() {
-        assert_eq!(
-            restore_output_for_claim(
-                Some("easyeffects_sink"),
-                Some("alsa_output.speakers"),
-                "alsa_output.arctis",
-                Some("alsa_output.speakers"),
-            ),
-            Some("easyeffects_sink".into())
         );
     }
 

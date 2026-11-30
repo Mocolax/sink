@@ -48,24 +48,26 @@ export function OutputSelect({
   const outputDevices = useMixerStore((s) => s.outputDevices);
 
   const current = value === null ? null : outputDevices.find((d) => d.name === value);
-  // While following the default, the device it currently resolves to (so the
-  // strip shows where audio actually goes, and reflects failover).
-  const resolvedDevice =
-    value === null && resolved ? outputDevices.find((d) => d.name === resolved) : undefined;
-  const shown = current ?? resolvedDevice;
+  // The device the channel is actually linked to right now, so the strip shows
+  // where audio goes even when failover or the headset overrides the choice.
+  const resolvedDevice = resolved ? outputDevices.find((d) => d.name === resolved) : undefined;
+  const shown = resolvedDevice ?? current;
 
   let label: string;
   if (mixed) label = "Per-channel";
-  else if (value !== null) label = current?.description ?? value;
-  else if (resolvedDevice) label = `System default (${resolvedDevice.description})`;
+  else if (value !== null) {
+    label = current?.description ?? value;
+    if (resolvedDevice && resolvedDevice.name !== value) {
+      label += ` (now ${resolvedDevice.description})`;
+    }
+  } else if (resolvedDevice) label = `System default (${resolvedDevice.description})`;
   else label = "System default";
 
   // Compact footer label: a single meaningful word that fits a 122px strip.
-  // Following default shows the live device so the user sees where it lands.
   let shortLabel: string;
   if (mixed) shortLabel = "Mixed";
-  else if (value !== null) shortLabel = label.split(" ")[0];
-  else if (resolvedDevice) shortLabel = resolvedDevice.description.split(" ")[0];
+  else if (shown) shortLabel = shown.description.split(" ")[0];
+  else if (value !== null) shortLabel = value.split(" ")[0];
   else shortLabel = "Default";
 
   const items = (

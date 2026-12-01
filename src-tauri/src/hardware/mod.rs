@@ -142,6 +142,8 @@ enum AutoSwitchAction {
 struct AutoSwitchState {
     observed_online: Option<bool>,
     previous_default: Option<String>,
+    /// The chosen mic before the headset took it, restored on release.
+    previous_input: Option<String>,
     output_claims: HashMap<String, OutputClaim>,
 }
 
@@ -157,6 +159,7 @@ impl AutoSwitchState {
     fn reset_observation(&mut self) {
         self.observed_online = None;
         self.previous_default = None;
+        self.previous_input = None;
         self.output_claims.clear();
     }
 
@@ -198,6 +201,26 @@ impl AutoSwitchState {
             AutoSwitchAction::Release(restore)
         }
     }
+}
+
+/// The headset's mic: the input on the same ALSA card as its output
+/// (`alsa_output.<card>.<profile>` -> `alsa_input.<card>.*`).
+fn headset_input<'a>(output: &str, inputs: &'a [String]) -> Option<&'a String> {
+    let prefix = headset_input_prefix(output)?;
+    inputs.iter().find(|name| name.starts_with(&prefix))
+}
+
+/// A real mic that isn't the headset's, for when there's nothing to restore.
+fn other_input<'a>(output: &str, inputs: &'a [String]) -> Option<&'a String> {
+    let prefix = headset_input_prefix(output);
+    inputs.iter().find(|name| {
+        name.starts_with("alsa_input.") && !prefix.as_ref().is_some_and(|p| name.starts_with(p))
+    })
+}
+
+fn headset_input_prefix(output: &str) -> Option<String> {
+    let card = output.strip_prefix("alsa_output.")?.rsplit_once('.')?.0;
+    Some(format!("alsa_input.{card}."))
 }
 
 fn auto_switch_output_plan(
@@ -586,7 +609,7 @@ fn apply_auto_switch(app: &tauri::AppHandle, machine: &mut AutoSwitchState, onli
     let controlled = controlled_channels(app);
     // The configured default, not the live one: with the TV unplugged the
     // live default is a fallback, and restoring that would pin it over the TV.
-    let current = state.backend.configured_default_output().ok().flatten();
+    let (current, current_input) = state.backend.configured_defaults().unwrap_or_default();
     let owned: Vec<String> = controlled
         .iter()
         .cloned()
@@ -674,6 +697,21 @@ fn apply_auto_switch(app: &tauri::AppHandle, machine: &mut AutoSwitchState, onli
                     eprintln!("sink: restoring the pre-headset output failed: {e}");
                 }
             }
+            // The mic goes back only if it's still the headset's (a manual
+            // change in between wins), to the earlier choice or the PC's mic.
+            let previous_input = machine.previous_input.take();
+            if let Some(target) = prefs.output.as_deref() {
+                let inputs = input_names(&state);
+                let mic = headset_input(target, &inputs);
+                if mic.is_some() && mic == current_input.as_ref() {
+                    let restore = previous_input.or_else(|| other_input(target, &inputs).cloned());
+                    if let Some(restore) = restore {
+                        if let Err(e) = state.backend.set_default_input(&restore) {
+                            eprintln!("sink: restoring the pre-headset mic failed: {e}");
+                        }
+                    }
+                }
+            }
         }
         AutoSwitchAction::Claim => {
             if controlled.is_empty() {
@@ -701,9 +739,22 @@ fn apply_auto_switch(app: &tauri::AppHandle, machine: &mut AutoSwitchState, onli
                 if let Err(e) = state.backend.set_default_output(target) {
                     eprintln!("sink: setting the headset as default failed: {e}");
                 }
+                let inputs = input_names(&state);
+                if let Some(mic) = headset_input(target, &inputs) {
+                    machine.previous_input = current_input.filter(|name| name != mic);
+                    if let Err(e) = state.backend.set_default_input(mic) {
+                        eprintln!("sink: setting the headset mic as default failed: {e}");
+                    }
+                }
             }
         }
     }
+}
+
+fn input_names(state: &AppState) -> Vec<String> {
+    let mut inputs = state.backend.list_input_devices().unwrap_or_default();
+    inputs.sort_by_key(|input| input.index);
+    inputs.into_iter().map(|input| input.name).collect()
 }
 
 fn run_device_session(
@@ -1042,6 +1093,20 @@ mod tests {
             state.observe(false, true, Some("usb_dac"), &controlled),
             AutoSwitchAction::Release(None)
         );
+    }
+
+    #[test]
+    fn headset_mic_is_the_input_on_the_outputs_card() {
+        let output = "alsa_output.usb-SteelSeries_Arctis_Nova_7-00.analog-stereo";
+        let inputs = [
+            "alsa_input.pci-0000_00_1f.3-platform-skl_hda_dsp_generic.HiFi__Mic1__source",
+            "sink_stream",
+            "alsa_input.usb-SteelSeries_Arctis_Nova_7-00.mono-fallback",
+        ]
+        .map(str::to_string);
+        assert_eq!(headset_input(output, &inputs), Some(&inputs[2]));
+        assert_eq!(other_input(output, &inputs), Some(&inputs[0]));
+        assert_eq!(headset_input("easyeffects_sink", &inputs), None);
     }
 
     #[test]

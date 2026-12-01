@@ -265,8 +265,8 @@ impl AudioBackend for PipeWireBackend {
         self.request(|reply| Cmd::GetDefaults { reply })
     }
 
-    fn configured_default_output(&self) -> Result<Option<String>, SinkError> {
-        self.request(|reply| Cmd::ConfiguredOutput { reply })
+    fn configured_defaults(&self) -> Result<(Option<String>, Option<String>), SinkError> {
+        self.request(|reply| Cmd::ConfiguredDefaults { reply })
     }
 
     fn set_default_output(&self, name: &str) -> Result<(), SinkError> {

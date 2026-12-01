@@ -160,8 +160,8 @@ pub enum Cmd {
         reply: Reply<Vec<OutputDevice>>,
     },
     /// Current system defaults: (output sink name, input source name).
-    ConfiguredOutput {
-        reply: Reply<Option<String>>,
+    ConfiguredDefaults {
+        reply: Reply<(Option<String>, Option<String>)>,
     },
     GetDefaults {
         reply: Reply<(Option<String>, Option<String>)>,
@@ -221,6 +221,7 @@ struct State {
     /// The user's chosen output (`default.configured.audio.sink`), which
     /// WirePlumber keeps even while that device is unplugged.
     configured_sink_name: Option<String>,
+    configured_source_name: Option<String>,
     default_source_name: Option<String>,
     /// Virtual sinks we created: name -> created-object proxy (kept alive;
     /// destroyed explicitly on teardown).
@@ -634,6 +635,8 @@ fn on_global(
                         }
                     } else if key == Some("default.configured.audio.sink") {
                         state_m.borrow_mut().configured_sink_name = parse_name(value);
+                    } else if key == Some("default.configured.audio.source") {
+                        state_m.borrow_mut().configured_source_name = parse_name(value);
                     } else if key == Some("default.audio.source") {
                         let name = parse_name(value);
                         let rebuild = {
@@ -2181,10 +2184,12 @@ fn handle_cmd(state: &Rc<RefCell<State>>, registry: &RegistryRc, cmd: Cmd) {
                 .collect();
             let _ = reply.send(Ok(inputs));
         }
-        Cmd::ConfiguredOutput { reply } => {
+        Cmd::ConfiguredDefaults { reply } => {
             let s = state.borrow();
-            let configured = s.configured_sink_name.clone();
-            let _ = reply.send(Ok(configured.or_else(|| s.default_sink_name.clone())));
+            let _ = reply.send(Ok((
+                s.configured_sink_name.clone().or_else(|| s.default_sink_name.clone()),
+                s.configured_source_name.clone().or_else(|| s.default_source_name.clone()),
+            )));
         }
         Cmd::GetDefaults { reply } => {
             let s = state.borrow();

@@ -100,11 +100,11 @@ pub trait AudioBackend: Send + Sync {
     /// Current system defaults: (output sink name, input source name).
     fn get_default_devices(&self) -> Result<(Option<String>, Option<String>), SinkError>;
 
-    /// The output the user chose as default, even while it is unplugged and
-    /// the live default has fallen back elsewhere. Backends that can't tell
-    /// the two apart report the live default.
-    fn configured_default_output(&self) -> Result<Option<String>, SinkError> {
-        Ok(self.get_default_devices()?.0)
+    /// The (output, input) the user chose as defaults, even while unplugged
+    /// and the live defaults have fallen back elsewhere. Backends that can't
+    /// tell the two apart report the live defaults.
+    fn configured_defaults(&self) -> Result<(Option<String>, Option<String>), SinkError> {
+        self.get_default_devices()
     }
 
     /// Set the system default output device. Channels following the
